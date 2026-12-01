@@ -411,22 +411,9 @@ The patch owns each listener in its route, undeclares it and waits for in-flight
 callbacks before deleting the DDS entities. Restarting alone only clears the
 accumulated readers; it does not prevent recurrence.
 
-The bridge additionally limits the point-cloud route to 1 Hz with
-`plugins.ros2dds.pub_max_frequencies`. This is a bandwidth safeguard, not a
-replacement for the lifetime fix. A roughly 10.5 MB cloud at 1 Hz should use
-roughly 10.5 MB/s of payload, not a saturated gigabit link. Independently
-downsampling CameraInfo could break timestamp pairing, so it is not rate-limited
-in the bridge.
+The converter node (`zivid_to_simulated_camera`) paces `(PointCloud2, CameraInfo)` pairs automatically using monotonic wall time and payload-aware drain pacing (`min_drain_period = payload_bytes / 750_000.0`, e.g., `3.50s` for `2.62 MB` clouds at `downsample_factor = 2`), while `plugins.ros2dds.pub_max_frequencies` in `zenoh_config.json5` is left empty (`[]`) so the bridge never drops a `PointCloud2` message independently of its paired `CameraInfo`.
 
-There is a separate large-frame delivery safeguard: top-level
-`qos.publication` sets `congestion_control: "block"` **only** for the cloud's
-Zenoh key. Pickit's best-effort DDS subscriber otherwise creates a droppable
-route, even when `reliable_routes_blocking` is enabled. In the live test, the
-unmodified droppable route delivered CameraInfo but zero clouds through the
-remote router; the scoped override delivered complete clouds and restored the
-web image. It does not change DDS reliability or block unrelated routes. Keep
-the 1 Hz caps: blocking is intended to send a complete frame at the bounded
-camera rate, not to queue unbounded high-rate clouds on a slow link.
+For large-frame delivery across the `~1.15 MB/s` VPN link, `zenoh_config.json5` enables `reliable_routes_blocking: true` (alongside `qos.publication` `congestion_control: "block"` for `simulated_camera/**` and `pickit/**`), `wait_before_close: 30000000` (`30s`), and `so_sndbuf: 4194304` (`4 MB`). Setting `reliable_routes_blocking: false` in `zenoh-plugin-ros2dds` forces `CongestionControl::Drop` in `route_publisher.rs` (overriding `qos.publication`), which drops fragments when a `2.62 MB` cloud (`41` batches of `64 KB`) exceeds Zenoh's `16`-batch (`1.0 MB`) user-space TX queue. Combining `reliable_routes_blocking: true` with converter-side bandwidth pacing ensures `0` dropped fragments and confirms via `/proc/net/tcp` that the kernel `tx_queue` drains completely to `0` bytes between frames. See [SAMPLING_CONFIGURATION.md](SAMPLING_CONFIGURATION.md) for the complete diagnostic breakdown.
 
 For build, deployment, start, stop and log commands, see
 [Camera transport operations](#camera-transport-operations).
