@@ -4,6 +4,8 @@ Isaac Sim simulation and Pickit integration workflow. Supports both native and d
 
 ## What it provides
 
+- Local operator UI for bridge lifecycle controls, ROS topic rates, Zenoh
+  reachability, logs, and live converter tuning
 - Isaac Sim 5.1 simulation with Isaac's internal Jazzy ROS 2 bridge
 - Native Jazzy point cloud conversion node for Pickit with runtime parameterized sampling (see [SAMPLING_CONFIGURATION.md](SAMPLING_CONFIGURATION.md))
 - Zenoh bridge for cross-network bridging between ROS 2 topic space and Pickit host interfaces
@@ -69,6 +71,27 @@ docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi
 ```
 
 ## Quick start
+
+### Operator UI
+
+The implementation is in `ui/pickit_bridge_ui.py` and
+`ui/pickit_bridge_ui.html`. When this repository is used by the parent Kuka
+workspace, start it from that workspace:
+
+```bash
+./workspace/scripts/pickit_bridge_ui.sh
+```
+
+For a standalone checkout, set `PICKIT_BRIDGE_SCRIPT` to a compatible lifecycle
+manager and run:
+
+```bash
+PICKIT_BRIDGE_SCRIPT=/path/to/pickit_bridge.sh \
+  python3 ui/pickit_bridge_ui.py
+```
+
+The dashboard listens on `http://127.0.0.1:8765`, defaults to a five-second
+probe interval, and supports 5, 10, 15, 30, or 60 second refresh rates.
 
 ### 1. Clone the Jazzy branch
 
