@@ -90,7 +90,7 @@ services:
       - --config
       - /zenoh_config.json5
       - --connect
-      - tcp/${PICKIT_ROS2_IP:-192.168.66.1}:7447
+      - tcp/${PICKIT_ROS2_IP:-192.168.66.1}:5001
     depends_on:
       ros2_pcd_publisher:
         condition: service_started

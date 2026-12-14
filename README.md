@@ -484,7 +484,7 @@ domain 42:
 ```bash
 docker run --rm --name cypress-zenoh-regression --network host \
   cypress/zenoh-bridge-ros2dds:1.9.0-route-lifetime \
-  --domain 42 --listen tcp/127.0.0.1:17447 \
+  --domain 42 --listen tcp/127.0.0.1:15001 \
   --no-multicast-scouting --ros-localhost-only
 ```
 
@@ -493,7 +493,7 @@ container has a different loopback interface):
 
 ```bash
 ROS_DOMAIN_ID=42 ROS_LOCALHOST_ONLY=1 python3 tests/test_zenoh_reconnect.py \
-  --endpoint tcp/127.0.0.1:17447 --cycles 10
+  --endpoint tcp/127.0.0.1:15001 --cycles 10
 docker stop cypress-zenoh-regression
 ```
 
@@ -505,9 +505,9 @@ bridge after reconnect, demonstrating that the test exercises the original bug.
 With the real simulation playing, test each end of the camera link:
 
 ```bash
-python3 tests/verify_camera_delivery.py --endpoint tcp/127.0.0.1:7447 --seconds 60
+python3 tests/verify_camera_delivery.py --endpoint tcp/127.0.0.1:5001 --seconds 60
 # Replace with the Pickit address configured in .env:
-python3 tests/verify_camera_delivery.py --endpoint tcp/192.168.66.1:7447 --seconds 60
+python3 tests/verify_camera_delivery.py --endpoint tcp/192.168.66.1:5001 --seconds 60
 ```
 
 The live probe checks ROS CDR timestamps, duplicate counts, cloud rate and

@@ -156,14 +156,14 @@ A four-layer diagnostic methodology was used across the DDS domain (`ROS_DOMAIN_
      - Second, even when `qos.publication` was configured in `zenoh_config.json5` with `congestion_control: "block"`, `zenoh_plugin_ros2dds` still logged `congestion_ctrl Drop` on every route whenever `plugins.ros2dds.reliable_routes_blocking` was `false`, because `route_publisher.rs` overrides the Zenoh publisher's congestion control setting in code.
 
 2. **VPN Link Throughput Profiling (`/proc/net/dev`)**:
-   - Measured actual sustained wire throughput to the Pickit processor (`10.32.114.190:7447` over the `tap0` VPN interface) by sampling `eth0` TX byte counters inside `zenoh_bridge_connector`:
+   - Measured actual sustained wire throughput to the Pickit processor (`10.32.114.190:5001` over the `tap0` VPN interface) by sampling `eth0` TX byte counters inside `zenoh_bridge_connector`:
      ```bash
      docker exec zenoh_bridge_connector cat /proc/net/dev
      ```
    - Confirmed a physical VPN link ceiling of **`~1.15 MB/s`** (`2,621,440 bytes` requires **`~2.28 seconds`** of continuous wire transmission per frame).
 
 3. **Kernel TCP Send-Buffer Inspection (`/proc/net/tcp`)**:
-   - Sampled the kernel socket `tx_queue` (`column 5` in `/proc/net/tcp` for remote peer `BE72200A:1D17` = `10.32.114.190:7447`) at `0.4s` intervals:
+   - Sampled the kernel socket `tx_queue` (`column 5` in `/proc/net/tcp` for remote peer `BE72200A:1D17` = `10.32.114.190:5001`) at `0.4s` intervals:
      ```bash
      for i in $(seq 1 10); do
        docker exec zenoh_bridge_connector awk 'NR>1 && $4=="01" {print $2, $3, $4, $5}' /proc/net/tcp
