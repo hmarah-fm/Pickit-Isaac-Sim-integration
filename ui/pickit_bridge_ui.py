@@ -7,8 +7,11 @@ import argparse
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -169,7 +172,18 @@ class BridgeDashboard:
                 ),
             ),
         )
-        self.pickit_port = int(os.environ.get("PICKIT_ROS2_PORT", "5001"))
+        self.zenoh_port = int(
+            os.environ.get(
+                "PICKIT_ZENOH_PORT",
+                _read_env_file(
+                    PICKIT_REPO / ".env",
+                    "PICKIT_ZENOH_PORT",
+                    _read_env_file(
+                        PICKIT_REPO / ".env.example", "PICKIT_ZENOH_PORT", "7447"
+                    ),
+                ),
+            )
+        )
         self._lock = threading.RLock()
         self._action_lock = threading.Lock()
         self._last_seen: dict[str, float] = {}
@@ -180,7 +194,7 @@ class BridgeDashboard:
             key: {"name": name, "state": "checking", "restarts": None, "error": None}
             for key, name in CONTAINERS.items()
         }
-        self._endpoint = {"host": self.pickit_ip, "port": self.pickit_port, "state": "checking"}
+        self._endpoint = {"host": self.pickit_ip, "port": self.zenoh_port, "state": "checking"}
         self._updated_at: str | None = None
         self._refresh_error: str | None = None
         self._stop_event = threading.Event()
@@ -347,7 +361,7 @@ class BridgeDashboard:
         if zenoh_running:
             try:
                 with socket.create_connection(
-                    (self.pickit_ip, self.pickit_port), timeout=1.0
+                    (self.pickit_ip, self.zenoh_port), timeout=1.0
                 ):
                     endpoint_state = "reachable"
             except (OSError, ValueError):
@@ -356,7 +370,7 @@ class BridgeDashboard:
         with self._lock:
             self._endpoint = {
                 "host": self.pickit_ip,
-                "port": self.pickit_port,
+                "port": self.zenoh_port,
                 "state": endpoint_state,
             }
             self._updated_at = _utc_now()
@@ -631,6 +645,166 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(200, result)
 
 
+def _pid_file(port: int) -> Path:
+    return Path(tempfile.gettempdir()) / f"pickit_bridge_ui_{port}.pid"
+
+
+def _log_file(port: int) -> Path:
+    return Path(tempfile.gettempdir()) / f"pickit_bridge_ui_{port}.log"
+
+
+def _is_pid_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _read_running_pid(port: int) -> int | None:
+    pid_path = _pid_file(port)
+    try:
+        pid = int(pid_path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    if not _is_pid_running(pid):
+        try:
+            pid_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
+    return pid
+
+
+def _stop_daemon(port: int) -> bool:
+    pid = _read_running_pid(port)
+    if pid is None:
+        return False
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        _pid_file(port).unlink(missing_ok=True)
+        return False
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if not _is_pid_running(pid):
+            break
+        time.sleep(0.1)
+    else:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    _pid_file(port).unlink(missing_ok=True)
+    return True
+
+
+def _wait_for_server(
+    host: str,
+    port: int,
+    proc: subprocess.Popen,
+    timeout: float = 5.0,
+) -> bool:
+    deadline = time.monotonic() + timeout
+    connect_host = "127.0.0.1" if host == "localhost" else host
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return False
+        try:
+            with socket.create_connection((connect_host, port), timeout=0.2):
+                return True
+        except OSError:
+            time.sleep(0.1)
+    return proc.poll() is None
+
+
+def _start_daemon(args: argparse.Namespace) -> int:
+    existing_pid = _read_running_pid(args.port)
+    if existing_pid is not None:
+        print(
+            f"Pickit bridge dashboard is already running (PID {existing_pid}): "
+            f"http://127.0.0.1:{args.port}"
+        )
+        print(f"Use --restart to restart it or --stop to stop it.")
+        return 0
+
+    log_path = _log_file(args.port)
+    cmd = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--foreground",
+        "--host",
+        args.host,
+        "--port",
+        str(args.port),
+        "--refresh-seconds",
+        str(int(args.refresh_seconds)),
+    ]
+    with log_path.open("a", encoding="utf-8") as log_fh:
+        log_fh.write(f"\n=== Starting Pickit bridge dashboard at {_utc_now()} ===\n")
+        log_fh.flush()
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=log_fh,
+            stderr=log_fh,
+            start_new_session=True,
+            close_fds=True,
+        )
+
+    if not _wait_for_server(args.host, args.port, proc):
+        print(
+            f"Failed to start Pickit bridge dashboard on {args.host}:{args.port}. "
+            f"See log: {log_path}",
+            file=sys.stderr,
+        )
+        try:
+            tail = "\n".join(log_path.read_text(encoding="utf-8").splitlines()[-10:])
+            if tail:
+                print(tail, file=sys.stderr)
+        except OSError:
+            pass
+        return 1
+
+    print(
+        f"Pickit bridge dashboard running in background (PID {proc.pid}): "
+        f"http://127.0.0.1:{args.port}"
+    )
+    print(f"Logs: {log_path}")
+    print(f"Stop with: {Path(sys.argv[0]).name} --port {args.port} --stop")
+    return 0
+
+
+def _run_foreground(args: argparse.Namespace) -> None:
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+
+    dashboard = BridgeDashboard(refresh_seconds=args.refresh_seconds)
+    server = DashboardServer((args.host, args.port), dashboard)
+    pid_path = _pid_file(args.port)
+    pid_path.write_text(f"{os.getpid()}\n", encoding="utf-8")
+
+    def _handle_sigterm(_signum: int, _frame: object) -> None:
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+    print(f"Pickit bridge dashboard: http://127.0.0.1:{args.port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        dashboard.close()
+        try:
+            if pid_path.is_file() and pid_path.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                pid_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: localhost only).")
@@ -641,6 +815,27 @@ def main() -> None:
         default=5.0,
         help="Status probe interval: 5, 10, 15, 30, or 60 seconds (default: 5).",
     )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--foreground",
+        action="store_true",
+        help="Run in the foreground instead of detaching into the background.",
+    )
+    mode.add_argument(
+        "--stop",
+        action="store_true",
+        help="Stop the background dashboard running on --port and exit.",
+    )
+    mode.add_argument(
+        "--restart",
+        action="store_true",
+        help="Restart the background dashboard on --port.",
+    )
+    mode.add_argument(
+        "--status",
+        action="store_true",
+        help="Check whether the background dashboard is running on --port.",
+    )
     args = parser.parse_args()
     if args.host not in ("127.0.0.1", "localhost", "::1"):
         parser.error("The dashboard must bind to localhost; remote binding is intentionally disabled.")
@@ -649,22 +844,39 @@ def main() -> None:
         or int(args.refresh_seconds) not in REFRESH_RATES_SECONDS
     ):
         parser.error("--refresh-seconds must be 5, 10, 15, 30, or 60.")
+
+    if args.status:
+        pid = _read_running_pid(args.port)
+        if pid is None:
+            print(f"Pickit bridge dashboard is not running on port {args.port}.")
+            raise SystemExit(1)
+        print(
+            f"Pickit bridge dashboard is running (PID {pid}): "
+            f"http://127.0.0.1:{args.port} (logs: {_log_file(args.port)})"
+        )
+        return
+
+    if args.stop:
+        if _stop_daemon(args.port):
+            print(f"Stopped Pickit bridge dashboard on port {args.port}.")
+        else:
+            print(f"No managed Pickit bridge dashboard running on port {args.port}.")
+        return
+
     if not BRIDGE_SCRIPT.is_file():
         parser.error(
             "Pickit bridge manager not found. Set PICKIT_BRIDGE_SCRIPT to the "
             f"lifecycle script path (looked for {BRIDGE_SCRIPT})."
         )
 
-    dashboard = BridgeDashboard(refresh_seconds=args.refresh_seconds)
-    server = DashboardServer((args.host, args.port), dashboard)
-    print(f"Pickit bridge dashboard: http://127.0.0.1:{args.port}")
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
-        dashboard.close()
+    if args.restart:
+        _stop_daemon(args.port)
+        raise SystemExit(_start_daemon(args))
+
+    if args.foreground:
+        _run_foreground(args)
+    else:
+        raise SystemExit(_start_daemon(args))
 
 
 if __name__ == "__main__":

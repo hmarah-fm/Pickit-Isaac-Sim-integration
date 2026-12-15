@@ -263,8 +263,7 @@
     $("endpoint").innerHTML = `
       <span class="state">${escapeHtml(endpoint.state.replaceAll("_", " "))}</span>
       Pickit Zenoh endpoint <a href="http://${escapeHtml(endpoint.host)}" target="_blank" rel="noopener noreferrer">
-        ${escapeHtml(endpoint.host)}
-      </a>`;
+        ${escapeHtml(endpoint.host)}</a>:${escapeHtml(endpoint.port)}`;
     $("domain-id").textContent = `ROS domain ${data.config.ros_domain_id}`;
     $("policy-direction").textContent = data.config.allowed_direction;
     $("policy-note").textContent = data.config.policy_note;
