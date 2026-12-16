@@ -26,7 +26,7 @@ PICKIT_REPO = SCRIPT_DIR.parent
 BRIDGE_SCRIPT = Path(
     os.environ.get(
         "PICKIT_BRIDGE_SCRIPT",
-        str(PICKIT_REPO / "pickit_bridge.sh"),
+        str(PICKIT_REPO / "scripts" / "pickit_bridge.sh"),
     )
 ).resolve()
 PAGE_FILE = SCRIPT_DIR / "pickit_bridge_ui.html"

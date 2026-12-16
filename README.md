@@ -44,6 +44,12 @@ The intended startup order is:
 │   │   └── gearbox_disassembly.usda	        # Example USD file
 │   ├── scripts
 │   │   └── add_pickit_and_ros2_omnigraph.py	# Standalone script for adding Omnigraph
+├── scripts
+│   ├── pickit_bridge.sh		# Host terminal CLI for camera bridge lifecycle & live tuning
+│   └── pickit_bridge_ui.sh		# Launches the local web dashboard (detached by default)
+├── ui
+│   ├── pickit_bridge_ui.py		# Local HTTP dashboard server (default: http://127.0.0.1:8765)
+│   └── pickit_bridge_ui.html		# Dashboard frontend
 └── README.md
 ```
 
@@ -72,26 +78,51 @@ docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi
 
 ## Quick start
 
-### Operator UI
+### Operator UI and Terminal CLI
 
-The implementation is in `ui/pickit_bridge_ui.py` and
-`ui/pickit_bridge_ui.html`. When this repository is used by the parent Kuka
-workspace, start it from that workspace:
+You can manage the camera bridge (`ros2_pcd_publisher` and `zenoh-bridge`) from
+a **host terminal** using either the web dashboard or the terminal CLI in
+`scripts/`:
+
+#### Web UI (`scripts/pickit_bridge_ui.sh`)
+
+The dashboard (`ui/pickit_bridge_ui.py` and `ui/pickit_bridge_ui.html`) starts
+detached in the background by default, so it keeps running after you close the
+terminal:
 
 ```bash
-./workspace/scripts/pickit_bridge_ui.sh
+./scripts/pickit_bridge_ui.sh
+# or directly:
+python3 ui/pickit_bridge_ui.py
 ```
 
-For a standalone checkout, set `PICKIT_BRIDGE_SCRIPT` to a compatible lifecycle
-manager and run:
+Open `http://127.0.0.1:8765`. The dashboard defaults to a five-second probe
+interval and supports 5, 10, 15, 30, or 60 second refresh rates. Manage the
+background dashboard process with:
 
 ```bash
-PICKIT_BRIDGE_SCRIPT=/path/to/pickit_bridge.sh \
-  python3 ui/pickit_bridge_ui.py
+./scripts/pickit_bridge_ui.sh --status      # Show PID, URL, and log file
+./scripts/pickit_bridge_ui.sh --restart     # Restart the background server
+./scripts/pickit_bridge_ui.sh --stop        # Stop the background server
+./scripts/pickit_bridge_ui.sh --foreground  # Run attached to the current terminal
 ```
 
-The dashboard listens on `http://127.0.0.1:8765`, defaults to a five-second
-probe interval, and supports 5, 10, 15, 30, or 60 second refresh rates.
+#### Terminal CLI (`scripts/pickit_bridge.sh`)
+
+For terminal-only control without opening the web UI:
+
+```bash
+./scripts/pickit_bridge.sh start            # Start ros2_pcd_publisher and zenoh-bridge
+./scripts/pickit_bridge.sh stop             # Stop both bridge containers
+./scripts/pickit_bridge.sh restart          # Restart both bridge containers
+./scripts/pickit_bridge.sh build            # Build or rebuild camera transport images
+./scripts/pickit_bridge.sh clean-build      # Wipe pcd_converter build/install/log and recreate
+./scripts/pickit_bridge.sh status           # Show container status
+./scripts/pickit_bridge.sh logs             # Tail live logs from both containers
+./scripts/pickit_bridge.sh set-quality 4    # Live downsample_factor (1–4)
+./scripts/pickit_bridge.sh param-set publish_hz 0.5
+./scripts/pickit_bridge.sh param-get downsample_factor
+```
 
 ### 1. Clone the Jazzy branch
 
@@ -329,6 +360,11 @@ The Humble branch may use its legacy topic-based binary plugin instead. Keep the
 Run these commands **on the host**, not inside `robot_container`. They manage
 only `ros2_pcd_publisher` and `zenoh-bridge`; leave Isaac running and play the
 simulation to supply camera data.
+
+For day-to-day operations you can use `./scripts/pickit_bridge.sh` (terminal
+CLI) or `./scripts/pickit_bridge_ui.sh` (web UI) described under
+[Operator UI and Terminal CLI](#operator-ui-and-terminal-cli); the equivalent
+manual `docker compose` commands are listed below.
 
 ### 1. Enter the integration directory
 
