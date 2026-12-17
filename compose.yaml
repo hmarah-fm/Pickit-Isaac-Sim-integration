@@ -47,8 +47,8 @@ services:
   ros2_pcd_publisher:
     image: gearbox-cell51-ros2_pcd_publisher
     build:
-      context: ./docker/pickit-sim-camera-bridge
-      dockerfile: Dockerfile
+      context: ./docker
+      dockerfile: pcd_converter/Dockerfile
     container_name: ros2_pcd_publisher
     networks:
       - ci_net
@@ -82,7 +82,9 @@ services:
     environment:
       <<: *ros2-fastdds-env
       ROS_DISTRO: jazzy
-      RUST_LOG: debug
+      # Show Zenoh transport and allowed camera-bridge route logs only; suppress
+      # per-entity "Denied per config" debug spam and unrelated ROS node discovery.
+      RUST_LOG: "${ZENOH_RUST_LOG:-warn,zenoh_bridge_ros2dds=info,zenoh::net::runtime=info,zenoh_plugin_ros2dds=info,zenoh_plugin_ros2dds::discovered_entities=warn}"
     volumes:
       - ./config/fastdds.xml:/config/fastdds.xml:ro
       - ./docker/pickit-sim-camera-bridge/config/zenoh_config.json5:/zenoh_config.json5:ro
@@ -90,7 +92,7 @@ services:
       - --config
       - /zenoh_config.json5
       - --connect
-      - tcp/${PICKIT_ROS2_IP:-192.168.66.1}:7447
+      - tcp/${PICKIT_ROS2_IP:-192.168.66.1}:${PICKIT_ZENOH_PORT:-7447}
     depends_on:
       ros2_pcd_publisher:
         condition: service_started

@@ -158,7 +158,7 @@ class ZividToSimulatedCamera(Node):
         # ── Dynamic parameter reconfigure callback ────────────────────────────
         self.add_on_set_parameters_callback(self._on_set_parameters)
 
-        # Resolution and camera info cache
+        # Resolution, camera info, and input-health tracking
         self._cached_n_pts:  int | None = None
         self._cached_out_h:  int | None = None
         self._cached_out_w:  int | None = None
@@ -167,6 +167,18 @@ class ZividToSimulatedCamera(Node):
         self._latest_synced_pair: tuple[PointCloud2, Image] | None = None
         self._pending_ci: tuple[float, CameraInfo] | None = None
         self._next_publish_time = 0.0
+        self._started_wall = time.monotonic()
+        self._last_pc_wall: float | None = None
+        self._last_rgb_wall: float | None = None
+        self._last_ci_wall: float | None = None
+        self._last_synced_wall: float | None = None
+        self._last_resubscribe_wall = self._started_wall
+        self._last_pc_stamp_ns: int | None = None
+        self._last_rgb_stamp_ns: int | None = None
+        self._pc_sub = None
+        self._rgb_sub = None
+        self._sync = None
+        self._ci_sub = None
 
         # ── Publishers ────────────────────────────────────────────────────────
         self.pc_pub = self.create_publisher(
@@ -177,24 +189,11 @@ class ZividToSimulatedCamera(Node):
             CameraMetaInfo, self._config["registration_topic"], REG_QOS)
 
         # ── Synchronized subscribers ──────────────────────────────────────────
-        pc_sub = message_filters.Subscriber(
-            self, PointCloud2, self._config["input_pointcloud_topic"], qos_profile=SUB_QOS)
-        rgb_sub = message_filters.Subscriber(
-            self, Image, self._config["input_rgb_topic"], qos_profile=SUB_QOS)
-
-        self._sync = message_filters.ApproximateTimeSynchronizer(
-            [pc_sub, rgb_sub],
-            queue_size=self._config["sync_queue_size"],
-            slop=self._config["sync_slop_seconds"],
-        )
-        self._sync.registerCallback(self._synced_cb)
-
-        # Subscribe and cache incoming CameraInfo without direct pass-through
-        self.create_subscription(
-            CameraInfo, self._config["input_camera_info_topic"], self._ci_cb, SUB_QOS)
+        self._setup_input_subscriptions()
 
         # Periodic check timer to eliminate phase-slip when synced frames arrive slightly before _next_publish_time
         self._pub_timer = self.create_timer(0.05, self._check_publish_timer)
+        self._watchdog_timer = self.create_timer(5.0, self._check_input_health)
 
         # ── Camera registration timer ─────────────────────────────────────────
         delay = self._config["registration_delay_seconds"]
@@ -214,10 +213,126 @@ class ZividToSimulatedCamera(Node):
             f"registration @ {self._config['registration_publish_hz']} Hz"
         )
 
+    # ── Input subscription lifecycle & health watchdog ────────────────────────
+
+    @staticmethod
+    def _stamp_ns(msg) -> int:
+        return int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec)
+
+    def _setup_input_subscriptions(self) -> None:
+        self._pc_sub = message_filters.Subscriber(
+            self, PointCloud2, self._config["input_pointcloud_topic"], qos_profile=SUB_QOS)
+        self._rgb_sub = message_filters.Subscriber(
+            self, Image, self._config["input_rgb_topic"], qos_profile=SUB_QOS)
+
+        self._pc_sub.registerCallback(self._on_pc_msg)
+        self._rgb_sub.registerCallback(self._on_rgb_msg)
+
+        self._sync = message_filters.ApproximateTimeSynchronizer(
+            [self._pc_sub, self._rgb_sub],
+            queue_size=self._config["sync_queue_size"],
+            slop=self._config["sync_slop_seconds"],
+        )
+        self._sync.registerCallback(self._synced_cb)
+
+        # Subscribe and cache incoming CameraInfo without direct pass-through
+        self._ci_sub = self.create_subscription(
+            CameraInfo, self._config["input_camera_info_topic"], self._ci_cb, SUB_QOS)
+
+    def _teardown_input_subscriptions(self) -> None:
+        for mf_sub in (self._pc_sub, self._rgb_sub):
+            if mf_sub is not None and getattr(mf_sub, "sub", None) is not None:
+                self.destroy_subscription(mf_sub.sub)
+        if self._ci_sub is not None:
+            self.destroy_subscription(self._ci_sub)
+        self._pc_sub = None
+        self._rgb_sub = None
+        self._sync = None
+        self._ci_sub = None
+
+    def _clear_sync_state(self, reason: str) -> None:
+        self._latest_synced_pair = None
+        self._cached_n_pts = None
+        if self._sync is not None and hasattr(self._sync, "queues"):
+            for queue in self._sync.queues:
+                queue.clear()
+        self.get_logger().info(f"Cleared synchronizer state ({reason})")
+
+    def _reset_input_subscriptions(self, reason: str) -> None:
+        self._last_resubscribe_wall = time.monotonic()
+        self._clear_sync_state(reason)
+        self._teardown_input_subscriptions()
+        self._setup_input_subscriptions()
+        self.get_logger().warning(
+            f"Recreated DDS input subscriptions ({reason})"
+        )
+
+    def _on_pc_msg(self, msg: PointCloud2) -> None:
+        self._last_pc_wall = time.monotonic()
+        stamp_ns = self._stamp_ns(msg)
+        if (
+            self._last_pc_stamp_ns is not None
+            and stamp_ns > 0
+            and stamp_ns + 1_000_000_000 < self._last_pc_stamp_ns
+        ):
+            self._last_rgb_stamp_ns = None
+            self._clear_sync_state("pointcloud timestamp jumped backwards")
+        self._last_pc_stamp_ns = stamp_ns
+
+    def _on_rgb_msg(self, msg: Image) -> None:
+        self._last_rgb_wall = time.monotonic()
+        stamp_ns = self._stamp_ns(msg)
+        if (
+            self._last_rgb_stamp_ns is not None
+            and stamp_ns > 0
+            and stamp_ns + 1_000_000_000 < self._last_rgb_stamp_ns
+        ):
+            self._last_pc_stamp_ns = None
+            self._clear_sync_state("rgb timestamp jumped backwards")
+        self._last_rgb_stamp_ns = stamp_ns
+
+    def _check_input_health(self) -> None:
+        stall_timeout = float(self._config.get("input_stall_timeout_seconds", 0.0))
+        if stall_timeout <= 0.0:
+            return
+
+        now = time.monotonic()
+        reference = self._last_synced_wall if self._last_synced_wall is not None else self._started_wall
+        stalled_for = now - reference
+        if stalled_for < stall_timeout:
+            return
+
+        def _state(last_seen: float | None) -> str:
+            if last_seen is None:
+                return "never"
+            age = now - last_seen
+            return f"active ({age:.1f}s ago)" if age < stall_timeout else f"stale ({age:.1f}s ago)"
+
+        pc_pubs = self.count_publishers(self._config["input_pointcloud_topic"])
+        rgb_pubs = self.count_publishers(self._config["input_rgb_topic"])
+        ci_pubs = self.count_publishers(self._config["input_camera_info_topic"])
+
+        if pc_pubs == 0 and rgb_pubs == 0 and ci_pubs == 0:
+            return
+
+        self.get_logger().warning(
+            f"No synced frames for {stalled_for:.1f}s "
+            f"(pointcloud={_state(self._last_pc_wall)} [pubs={pc_pubs}], "
+            f"rgb={_state(self._last_rgb_wall)} [pubs={rgb_pubs}], "
+            f"camera_info={_state(self._last_ci_wall)} [pubs={ci_pubs}])",
+            throttle_duration_sec=15.0,
+        )
+
+        if now - self._last_resubscribe_wall >= stall_timeout:
+            self._reset_input_subscriptions(
+                f"no synced frames for {stalled_for:.1f}s with active input publishers"
+            )
+
     # ── CameraInfo cache callback ─────────────────────────────────────────────
 
     def _ci_cb(self, msg: CameraInfo):
         """Cache latest CameraInfo; do NOT publish directly."""
+        self._last_ci_wall = time.monotonic()
         self._latest_ci_msg = msg
 
     # ── Camera registration ───────────────────────────────────────────────────
@@ -323,6 +438,7 @@ class ZividToSimulatedCamera(Node):
     def _synced_cb(self, pc_msg: PointCloud2, img_msg: Image):
         # Always cache the latest synchronized pair so frames arriving slightly
         # before _next_publish_time are published immediately on schedule without phase-slip.
+        self._last_synced_wall = time.monotonic()
         self._latest_synced_pair = (pc_msg, img_msg)
         self._check_publish_timer()
 

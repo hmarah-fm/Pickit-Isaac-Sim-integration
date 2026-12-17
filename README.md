@@ -4,6 +4,8 @@ Isaac Sim simulation and Pickit integration workflow. Supports both native and d
 
 ## What it provides
 
+- Local operator UI for bridge lifecycle controls, ROS topic rates, Zenoh
+  reachability, logs, and live converter tuning
 - Isaac Sim 5.1 simulation with Isaac's internal Jazzy ROS 2 bridge
 - Native Jazzy point cloud conversion node for Pickit with runtime parameterized sampling (see [SAMPLING_CONFIGURATION.md](SAMPLING_CONFIGURATION.md))
 - Zenoh bridge for cross-network bridging between ROS 2 topic space and Pickit host interfaces
@@ -42,6 +44,12 @@ The intended startup order is:
 │   │   └── gearbox_disassembly.usda	        # Example USD file
 │   ├── scripts
 │   │   └── add_pickit_and_ros2_omnigraph.py	# Standalone script for adding Omnigraph
+├── scripts
+│   ├── pickit_bridge.sh		# Host terminal CLI for camera bridge lifecycle & live tuning
+│   └── pickit_bridge_ui.sh		# Launches the local web dashboard (detached by default)
+├── ui
+│   ├── pickit_bridge_ui.py		# Local HTTP dashboard server (default: http://127.0.0.1:8765)
+│   └── pickit_bridge_ui.html		# Dashboard frontend
 └── README.md
 ```
 
@@ -69,6 +77,52 @@ docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi
 ```
 
 ## Quick start
+
+### Operator UI and Terminal CLI
+
+You can manage the camera bridge (`ros2_pcd_publisher` and `zenoh-bridge`) from
+a **host terminal** using either the web dashboard or the terminal CLI in
+`scripts/`:
+
+#### Web UI (`scripts/pickit_bridge_ui.sh`)
+
+The dashboard (`ui/pickit_bridge_ui.py` and `ui/pickit_bridge_ui.html`) starts
+detached in the background by default, so it keeps running after you close the
+terminal:
+
+```bash
+./scripts/pickit_bridge_ui.sh
+# or directly:
+python3 ui/pickit_bridge_ui.py
+```
+
+Open `http://127.0.0.1:8765`. The dashboard defaults to a five-second probe
+interval and supports 5, 10, 15, 30, or 60 second refresh rates. Manage the
+background dashboard process with:
+
+```bash
+./scripts/pickit_bridge_ui.sh --status      # Show PID, URL, and log file
+./scripts/pickit_bridge_ui.sh --restart     # Restart the background server
+./scripts/pickit_bridge_ui.sh --stop        # Stop the background server
+./scripts/pickit_bridge_ui.sh --foreground  # Run attached to the current terminal
+```
+
+#### Terminal CLI (`scripts/pickit_bridge.sh`)
+
+For terminal-only control without opening the web UI:
+
+```bash
+./scripts/pickit_bridge.sh --start            # Start ros2_pcd_publisher and zenoh-bridge
+./scripts/pickit_bridge.sh --stop             # Stop both bridge containers
+./scripts/pickit_bridge.sh --restart          # Restart both bridge containers
+./scripts/pickit_bridge.sh --build            # Build or rebuild camera transport images
+./scripts/pickit_bridge.sh --clean-build      # Wipe pcd_converter build/install/log and recreate
+./scripts/pickit_bridge.sh --status           # Show container status
+./scripts/pickit_bridge.sh --logs             # Tail live logs from both containers
+./scripts/pickit_bridge.sh --set-quality 4    # Live downsample_factor (1–4)
+./scripts/pickit_bridge.sh --param-set publish_hz 0.5
+./scripts/pickit_bridge.sh --param-get downsample_factor
+```
 
 ### 1. Clone the Jazzy branch
 
@@ -103,6 +157,10 @@ ROS_DOMAIN_ID=28    # Set any suitable value
 
 # IP address of Pickit processor; ping -c 4 $PICKIT_ROS2_IP to confirm IP is reachable
 PICKIT_ROS2_IP=192.168.1.100
+
+# TCP port of the processor's Zenoh router for simulated-camera transport (default 7447).
+# Separate from Pickit's robot-interface port (5001, set via pickit_port in ROS 2 launch files for Robot Mode).
+PICKIT_ZENOH_PORT=7447
 
 # Persistent Isaac Sim cache, logs, configuration, and data.
 ISAAC_DATA_DIR=/home/user/storage/isaac-sim
@@ -303,6 +361,11 @@ Run these commands **on the host**, not inside `robot_container`. They manage
 only `ros2_pcd_publisher` and `zenoh-bridge`; leave Isaac running and play the
 simulation to supply camera data.
 
+For day-to-day operations you can use `./scripts/pickit_bridge.sh` (terminal
+CLI) or `./scripts/pickit_bridge_ui.sh` (web UI) described under
+[Operator UI and Terminal CLI](#operator-ui-and-terminal-cli); the equivalent
+manual `docker compose` commands are listed below.
+
 ### 1. Enter the integration directory
 
 For the Cypress host checkout:
@@ -413,7 +476,45 @@ accumulated readers; it does not prevent recurrence.
 
 The converter node (`zivid_to_simulated_camera`) paces `(PointCloud2, CameraInfo)` pairs automatically using monotonic wall time and payload-aware drain pacing (`min_drain_period = payload_bytes / 750_000.0`, e.g., `3.50s` for `2.62 MB` clouds at `downsample_factor = 2`), while `plugins.ros2dds.pub_max_frequencies` in `zenoh_config.json5` is left empty (`[]`) so the bridge never drops a `PointCloud2` message independently of its paired `CameraInfo`.
 
-For large-frame delivery across the `~1.15 MB/s` VPN link, `zenoh_config.json5` enables `reliable_routes_blocking: true` (alongside `qos.publication` `congestion_control: "block"` for `simulated_camera/**` and `pickit/**`), `wait_before_close: 30000000` (`30s`), and `so_sndbuf: 4194304` (`4 MB`). Setting `reliable_routes_blocking: false` in `zenoh-plugin-ros2dds` forces `CongestionControl::Drop` in `route_publisher.rs` (overriding `qos.publication`), which drops fragments when a `2.62 MB` cloud (`41` batches of `64 KB`) exceeds Zenoh's `16`-batch (`1.0 MB`) user-space TX queue. Combining `reliable_routes_blocking: true` with converter-side bandwidth pacing ensures `0` dropped fragments and confirms via `/proc/net/tcp` that the kernel `tx_queue` drains completely to `0` bytes between frames. See [SAMPLING_CONFIGURATION.md](SAMPLING_CONFIGURATION.md) for the complete diagnostic breakdown.
+For large-frame delivery across the `~1.15 MB/s` VPN link, `zenoh_config.json5` enables `reliable_routes_blocking: true` (alongside `qos.publication` `congestion_control: "block"` for `simulated_camera/**` and `pickit/**`), `wait_before_close: 30000000` (`30s`), and `so_sndbuf: 4194304` (`4 MB`). Nonblocking routes can drop cloud fragments under congestion while smaller registration/calibration messages continue arriving. Blocking routes and converter-side pacing address this failure mode, but do not guarantee delivery on a disconnected or stalled transport. See [SAMPLING_CONFIGURATION.md](SAMPLING_CONFIGURATION.md) for the measured results and diagnostic breakdown.
+
+The conservative Compose baseline is `DOWNSAMPLE_FACTOR=4` and `PUBLISH_HZ=0.5`
+in `.env`: a 1024x640 input produces 256x160 clouds (655,360 payload bytes),
+with matching CameraInfo timestamps, at no more than one pair every two seconds.
+The converter owns rate limiting; do not independently throttle either output
+topic in Zenoh. After changing `.env` or the bridge configuration, apply it with:
+
+```bash
+docker compose up -d --no-deps --force-recreate ros2_pcd_publisher zenoh-bridge
+```
+
+Runtime rate/quality changes made through ROS parameters or the dashboard do not
+change `.env`; recreating the publisher restores the configured baseline.
+
+The dashboard's `Healthy` label covers local ROS traffic and TCP reachability,
+not a completed Zenoh handshake or Pickit frame acceptance. Its registration
+probe is also local; a listed camera in Pickit may reflect an earlier registration.
+If the bridge logs `Unable to connect ... deadline has elapsed`, resolve that
+connection failure before diagnosing cloud pairing. A port can accept TCP
+without being a Zenoh router — for example, port `5001` is Pickit's
+robot-interface TCP server (used by `pickit_interface` in the ROS 2 launch
+files to enable Robot Mode), whereas the processor's Zenoh router listens on
+`7447`. Keep `pickit_port: 5001` in the ROS 2 launch files for Robot Mode, set
+`PICKIT_ZENOH_PORT=7447` (or your processor's Zenoh router port) in `.env`, and
+recreate only the bridge with
+`docker compose up -d --no-deps --force-recreate zenoh-bridge`. A working
+session logs `Remote bridge <id> announces Subscriber simulated_camera/...`. On the Pickit processor,
+in its sourced ROS environment, check both receiving topics:
+
+```bash
+ros2 topic hz /simulated_camera/depth_registered/points_3d_rectified
+ros2 topic hz /simulated_camera/depth_registered/camera_info
+```
+
+Equal rates alone do not prove timestamp pairing or acceptance. Use the
+[live-delivery probe](#regression-and-live-delivery-tests) with
+`--seconds 30 --minimum-clouds 10` for the 0.5 Hz baseline, and verify an image
+capture in Pickit with Robot Mode disabled.
 
 For build, deployment, start, stop and log commands, see
 [Camera transport operations](#camera-transport-operations).
@@ -432,7 +533,8 @@ bug; use it for diagnosis only. Keep the patched image available.
 
 [The shared defaults](docker/pcd_converter/mounted_folder/pcd_converter_ws/src/pcd_converter/pcd_converter/configuration.py)
 are declared and consumed by the node and exposed as typed launch arguments.
-Parameters are read-only after startup. For example, when launching the installed
+Rate and downsampling can be changed at runtime; topic and registration identity
+parameters remain read-only. For example, when launching the installed
 package in a sourced ROS environment:
 
 ```bash
@@ -449,7 +551,7 @@ Other parameters configure the three input topics, both output topics,
 preserved. Topic changes must also be reflected in the bridge allowlist and
 Pickit camera configuration.
 
-`publish_hz` defaults to **1.0**, using monotonic wall time to prevent catch-up
+`publish_hz` defaults to **0.5**, using monotonic wall time to prevent catch-up
 bursts after delays or simulation-clock jumps. CameraInfo is cached, then
 published with the cloud's timestamp and frame. Until input CameraInfo arrives,
 the converter warns and withholds output rather than inventing calibration.
@@ -484,7 +586,7 @@ domain 42:
 ```bash
 docker run --rm --name cypress-zenoh-regression --network host \
   cypress/zenoh-bridge-ros2dds:1.9.0-route-lifetime \
-  --domain 42 --listen tcp/127.0.0.1:17447 \
+  --domain 42 --listen tcp/127.0.0.1:15001 \
   --no-multicast-scouting --ros-localhost-only
 ```
 
@@ -493,7 +595,7 @@ container has a different loopback interface):
 
 ```bash
 ROS_DOMAIN_ID=42 ROS_LOCALHOST_ONLY=1 python3 tests/test_zenoh_reconnect.py \
-  --endpoint tcp/127.0.0.1:17447 --cycles 10
+  --endpoint tcp/127.0.0.1:15001 --cycles 10
 docker stop cypress-zenoh-regression
 ```
 
@@ -506,7 +608,7 @@ With the real simulation playing, test each end of the camera link:
 
 ```bash
 python3 tests/verify_camera_delivery.py --endpoint tcp/127.0.0.1:7447 --seconds 60
-# Replace with the Pickit address configured in .env:
+# Replace with the Pickit address and PICKIT_ZENOH_PORT configured in .env:
 python3 tests/verify_camera_delivery.py --endpoint tcp/192.168.66.1:7447 --seconds 60
 ```
 

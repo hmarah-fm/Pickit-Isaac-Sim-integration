@@ -67,7 +67,11 @@ class ConverterTests(unittest.TestCase):
     def test_cloud_and_calibration_have_identical_headers(self):
         self.capture_publishers()
         self.node._ci_cb(self.calibration)
-        self.node._synced_cb(self.pc, self.image)
+        with patch("pcd_converter.zivid_to_simulated_camera.time.monotonic") as clock:
+            clock.return_value = 10.0
+            self.node._synced_cb(self.pc, self.image)
+            clock.return_value = 10.25
+            self.node._check_publish_timer()
         cloud = self.node.pc_pub.publish.call_args.args[0]
         info = self.node.ci_pub.publish.call_args.args[0]
         self.assertEqual(cloud.header, info.header)
@@ -108,3 +112,50 @@ class ConverterTests(unittest.TestCase):
         self.assertEqual(msg.serial, "test_serial")
         self.assertEqual(msg.camera_source, 1)
         self.assertEqual(self.node._reg_timer.timer_period_ns, 2_000_000_000)
+
+    def test_backwards_timestamp_jump_clears_sync_queues(self):
+        self.node._sync.queues[0][100] = self.pc
+        self.node._sync.queues[1][100] = self.image
+        self.node._cached_n_pts = 2
+
+        pc_high = PointCloud2()
+        pc_high.header.stamp.sec = 200
+        self.node._on_pc_msg(pc_high)
+        self.assertEqual(len(self.node._sync.queues[0]), 1)
+
+        pc_reset = PointCloud2()
+        pc_reset.header.stamp.sec = 5
+        self.node._on_pc_msg(pc_reset)
+        self.assertEqual(len(self.node._sync.queues[0]), 0)
+        self.assertEqual(len(self.node._sync.queues[1]), 0)
+        self.assertIsNone(self.node._cached_n_pts)
+
+    def test_watchdog_resubscribes_after_stall_with_cooldown(self):
+        self.node._config["input_stall_timeout_seconds"] = 10.0
+        self.node._started_wall = 0.0
+        self.node._last_resubscribe_wall = 0.0
+        self.node._last_pc_wall = 12.0
+        self.node._last_rgb_wall = None
+
+        with patch.object(self.node, "count_publishers", return_value=1), \
+             patch.object(self.node, "_reset_input_subscriptions") as reset_mock, \
+             patch("pcd_converter.zivid_to_simulated_camera.time.monotonic", return_value=15.0):
+            self.node._check_input_health()
+            reset_mock.assert_called_once()
+
+        # Respects cooldown before resubscribing again
+        self.node._last_resubscribe_wall = 15.0
+        with patch.object(self.node, "count_publishers", return_value=1), \
+             patch.object(self.node, "_reset_input_subscriptions") as reset_mock, \
+             patch("pcd_converter.zivid_to_simulated_camera.time.monotonic", return_value=20.0):
+            self.node._check_input_health()
+            reset_mock.assert_not_called()
+
+    def test_reset_input_subscriptions_recreates_active_subscriptions(self):
+        old_pc_sub = self.node._pc_sub.sub
+        old_rgb_sub = self.node._rgb_sub.sub
+        old_ci_sub = self.node._ci_sub
+        self.node._reset_input_subscriptions("unit test")
+        self.assertIsNot(self.node._pc_sub.sub, old_pc_sub)
+        self.assertIsNot(self.node._rgb_sub.sub, old_rgb_sub)
+        self.assertIsNot(self.node._ci_sub, old_ci_sub)

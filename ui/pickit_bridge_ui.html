@@ -1,0 +1,686 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pickit Bridge</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 15px/1.5 "Segoe UI", system-ui, sans-serif;
+      background: #0f141a;
+      color: #e9eef3;
+      --panel: #171f27;
+      --panel-alt: #1c2630;
+      --muted: #9eacba;
+      --line: #2c3945;
+      --green: #63d49a;
+      --yellow: #f1c567;
+      --red: #ff7d79;
+      --blue: #71b8ff;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      background: #0f141a;
+    }
+
+    main {
+      width: min(1120px, calc(100% - 32px));
+      margin: 32px auto;
+    }
+
+    header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 24px;
+      margin-bottom: 22px;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.85rem;
+      letter-spacing: -.025em;
+    }
+
+    h2 {
+      margin: 0 0 14px;
+      font-size: 1.02rem;
+    }
+
+    p {
+      color: var(--muted);
+    }
+
+    .subtitle {
+      margin: 4px 0 0;
+    }
+
+    .summary {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding-top: 6px;
+      font-weight: 700;
+      text-transform: capitalize;
+    }
+
+    .panel {
+      margin-top: 16px;
+      padding: 18px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      box-shadow: 0 8px 28px rgb(0 0 0 / 16%);
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .panel-header .meta {
+      color: var(--muted);
+      font: 12px ui-monospace, monospace;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(245px, 1fr));
+      gap: 11px;
+    }
+
+    .card {
+      min-width: 0;
+      padding: 14px;
+      background: var(--panel-alt);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+
+    .card-title {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      font-weight: 650;
+    }
+
+    .detail {
+      margin-top: 7px;
+      color: var(--muted);
+      font-size: .86rem;
+      overflow-wrap: anywhere;
+    }
+
+    .dot {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #78838d;
+    }
+
+    .healthy .dot,
+    .running .dot,
+    .reachable .dot {
+      background: var(--green);
+    }
+
+    .waiting .dot,
+    .stale .dot,
+    .degraded .dot,
+    .checking .dot,
+    .unreachable .dot,
+    .not_checked .dot {
+      background: var(--yellow);
+    }
+
+    .unavailable .dot,
+    .missing .dot,
+    .exited .dot,
+    .stopped .dot,
+    .error .dot {
+      background: var(--red);
+    }
+
+    .state {
+      font-size: .8rem;
+      font-weight: 700;
+      text-transform: capitalize;
+    }
+
+    .healthy .state,
+    .running .state,
+    .reachable .state,
+    .session_active .state {
+      color: var(--green);
+    }
+
+    .waiting .state,
+    .stale .state,
+    .degraded .state,
+    .checking .state,
+    .unreachable .state,
+    .not_checked .state,
+    .waiting_for_pickit .state {
+      color: var(--yellow);
+    }
+
+    .unavailable .state,
+    .missing .state,
+    .exited .state,
+    .stopped .state,
+    .error .state,
+    .handshake_failed .state {
+      color: var(--red);
+    }
+
+    .endpoint,
+    .policy-note,
+    .diagnosis {
+      margin-top: 12px;
+      padding: 12px 13px;
+      background: #111820;
+      border-left: 3px solid var(--yellow);
+      color: var(--muted);
+      font-size: .86rem;
+    }
+
+    .endpoint.session_active {
+      border-left-color: var(--green);
+    }
+
+    .endpoint.handshake_failed,
+    .endpoint.unreachable {
+      border-left-color: var(--red);
+    }
+
+    .diagnosis {
+      display: none;
+      border-left-color: var(--red);
+      color: #f4d6d4;
+      background: #26181b;
+    }
+
+    .diagnosis.visible {
+      display: block;
+    }
+
+    .endpoint .state {
+      margin-right: 8px;
+    }
+
+    .control-section {
+      padding: 15px 0;
+      border-top: 1px solid var(--line);
+    }
+
+    .control-section:first-of-type {
+      padding-top: 0;
+      border-top: 0;
+    }
+
+    .control-section h3 {
+      margin: 0 0 8px;
+      font-size: .92rem;
+    }
+
+    .control-section p {
+      margin: 0 0 11px;
+      font-size: .84rem;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 9px;
+    }
+
+    button,
+    select,
+    input {
+      min-height: 38px;
+      padding: 8px 12px;
+      font: inherit;
+      color: inherit;
+      background: #26323e;
+      border: 1px solid #425363;
+      border-radius: 7px;
+    }
+
+    button {
+      cursor: pointer;
+    }
+
+    button:hover {
+      border-color: var(--blue);
+      background: #2c3b49;
+    }
+
+    button:disabled,
+    select:disabled {
+      cursor: wait;
+      opacity: .58;
+    }
+
+    button.primary {
+      background: #174e76;
+      border-color: #347fb3;
+    }
+
+    button.danger {
+      background: #572f34;
+      border-color: #8b4b52;
+    }
+
+    button.build {
+      background: #4c4022;
+      border-color: #7d6935;
+    }
+
+    label {
+      color: var(--muted);
+    }
+
+    #notice {
+      display: none;
+      margin: 12px 0 0;
+      padding: 10px 12px;
+      color: #9ed3ff;
+      background: #112536;
+      border-radius: 7px;
+      white-space: pre-wrap;
+    }
+
+    #notice.visible {
+      display: block;
+    }
+
+    #notice.error {
+      color: #ffc0bd;
+      background: #351f22;
+    }
+
+    .policy-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .policy-item {
+      padding: 12px;
+      background: var(--panel-alt);
+      border: 1px solid var(--line);
+      border-radius: 7px;
+    }
+
+    .policy-item strong {
+      display: block;
+      margin-bottom: 5px;
+      font-size: .8rem;
+      color: #cad3db;
+    }
+
+    .policy-item span {
+      color: var(--muted);
+      font: 12px/1.5 ui-monospace, monospace;
+      overflow-wrap: anywhere;
+    }
+
+    pre {
+      max-height: 400px;
+      margin: 0;
+      overflow: auto;
+      padding: 15px;
+      color: #d7e0e8;
+      background: #0b1015;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font: 12px/1.55 ui-monospace, monospace;
+    }
+
+    .small {
+      font-size: .82rem;
+      color: var(--muted);
+    }
+
+    #logs-panel {
+      display: none;
+    }
+
+    #logs-panel.visible {
+      display: block;
+    }
+
+    @media (max-width: 700px) {
+      main {
+        width: min(100% - 20px, 1120px);
+        margin: 18px auto;
+      }
+
+      header {
+        display: block;
+      }
+
+      .summary {
+        margin-top: 10px;
+      }
+
+      .policy-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .controls>* {
+        flex: 1 1 160px;
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Pickit camera bridge</h1>
+        <p class="subtitle">Lifecycle controls and local ROS 2 / Zenoh monitoring.</p>
+      </div>
+      <div id="overall" class="summary checking" aria-live="polite">
+        <span class="dot"></span><span id="overall-text">Checking status…</span>
+      </div>
+    </header>
+
+    <section class="panel" aria-labelledby="services-heading">
+      <div class="panel-header">
+        <h2 id="services-heading">Bridge services</h2>
+        <span class="meta">Docker Compose</span>
+      </div>
+      <div id="containers" class="grid"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="topics-heading">
+      <div class="panel-header">
+        <h2 id="topics-heading">Data flow</h2>
+        <span class="meta" id="refresh-meta">probing every 5 seconds</span>
+      </div>
+      <div id="topics" class="grid"></div>
+      <p id="endpoint" class="endpoint"></p>
+      <p id="diagnosis" class="diagnosis"></p>
+    </section>
+
+    <section class="panel" aria-labelledby="controls-heading">
+      <h2 id="controls-heading">Controls</h2>
+      <div class="control-section">
+        <h3>Runtime</h3>
+        <p>These actions manage both bridge containers.</p>
+        <div class="controls">
+          <button class="primary" data-action="start">Start / recreate</button>
+          <button data-action="restart">Restart</button>
+          <button class="danger" data-action="stop">Stop</button>
+        </div>
+      </div>
+      <div class="control-section">
+        <h3>Images and recovery</h3>
+        <p>Build replaces cached images. Clean rebuild stops the publisher and removes generated converter build
+          artifacts.</p>
+        <div class="controls">
+          <button class="build" data-action="build">Build images</button>
+          <button class="build" data-action="clean_build">Clean rebuild converter</button>
+        </div>
+      </div>
+      <div class="control-section">
+        <h3>Point-cloud quality</h3>
+        <div class="controls">
+          <label for="quality">Resolution</label>
+          <select id="quality" aria-label="Point-cloud quality">
+            <option value="4">Light · 256 × 160</option>
+            <option value="3" selected>Balanced · 342 × 214</option>
+            <option value="2">High detail · 512 × 320</option>
+            <option value="1">Full · 1024 × 640</option>
+          </select>
+          <button id="set-quality">Apply quality</button>
+          <label for="publish-hz">Publication rate (Hz)</label>
+          <input id="publish-hz" type="number" min="0.05" max="10" step="0.05" value="0.5" inputmode="decimal"
+            aria-label="Point-cloud publication rate in Hz">
+          <button id="set-publish-hz">Apply Hz</button>
+        </div>
+      </div>
+      <div class="control-section">
+        <h3>Diagnostics</h3>
+        <div class="controls">
+          <label for="refresh-rate">Refresh rate</label>
+          <select id="refresh-rate" aria-label="Refresh rate">
+            <option value="5" selected>Every 5 seconds</option>
+            <option value="10">Every 10 seconds</option>
+            <option value="15">Every 15 seconds</option>
+            <option value="30">Every 30 seconds</option>
+            <option value="60">Every 60 seconds</option>
+          </select>
+          <button id="refresh">Probe now</button>
+          <button id="show-logs">Inspect logs</button>
+        </div>
+      </div>
+      <p id="notice" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="panel" aria-labelledby="policy-heading">
+      <div class="panel-header">
+        <h2 id="policy-heading">Zenoh policy</h2>
+        <span class="meta" id="domain-id">ROS domain —</span>
+      </div>
+      <div class="policy-grid">
+        <div class="policy-item">
+          <strong>Forwarded</strong><span>/pickit/camera_registrations<br>/simulated_camera/*</span></div>
+        <div class="policy-item"><strong>Kept local</strong><span>/ZividCamera/*<br>temporary /_ros2cli_* nodes</span>
+        </div>
+        <div class="policy-item"><strong>Direction</strong><span id="policy-direction">Outbound publishers only</span>
+        </div>
+      </div>
+      <div class="policy-note" id="policy-note">Checking the configured route policy…</div>
+    </section>
+
+    <section id="logs-panel" class="panel" aria-labelledby="logs-heading">
+      <div class="panel-header">
+        <h2 id="logs-heading">Recent container logs</h2>
+        <span class="meta" id="log-summary">last 60 lines per container</span>
+      </div>
+      <pre id="logs">No log sample loaded.</pre>
+    </section>
+
+    <p id="updated" class="small"></p>
+    <p class="small">A reachable Zenoh TCP port and local topics do not confirm that Pickit accepted a frame. Verify
+      with a Pickit capture.</p>
+  </main>
+  <script>
+    const labels = {
+      publisher: "ROS 2 point-cloud converter",
+      zenoh: "Zenoh bridge",
+      input_pointcloud: "Input point cloud",
+      input_rgb: "Input RGB image",
+      input_camera_info: "Input camera calibration",
+      output_pointcloud: "Pickit point cloud",
+      output_camera_info: "Pickit camera info",
+      camera_registration: "Pickit camera registration"
+    };
+    const $ = (id) => document.getElementById(id);
+    let pollingRate = 5;
+    let pollingTimer = null;
+    const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    })[char]);
+
+    function card(title, state, detail) {
+      return `<article class="card ${escapeHtml(state)}">
+      <div class="card-title"><span>${escapeHtml(title)}</span><span class="state">${escapeHtml(String(state).replaceAll("_", " "))}</span></div>
+      <div class="detail">${escapeHtml(detail)}</div>
+    </article>`;
+    }
+
+    function formatAge(age) {
+      return age === null || age === undefined ? "No message seen yet" : `Last received ${age.toFixed(1)}s ago`;
+    }
+
+    function formatRate(rate, source) {
+      if (rate === null || rate === undefined) return "Rate pending";
+      return `${rate.toFixed(3)} Hz${source === "configured" ? " configured" : ""}`;
+    }
+
+    function schedulePolling(seconds) {
+      if (pollingTimer) window.clearInterval(pollingTimer);
+      pollingRate = seconds;
+      pollingTimer = window.setInterval(
+        () => loadStatus().catch((error) => setNotice(error.message, true)),
+        pollingRate * 1000
+      );
+    }
+
+    function setNotice(message, isError = false) {
+      $("notice").textContent = message;
+      $("notice").className = `${isError ? "error" : ""} visible`;
+    }
+
+    async function loadStatus() {
+      const response = await fetch("/api/status", { cache: "no-store" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || `Status request failed (${response.status})`);
+      $("overall").className = `summary ${data.overall}`;
+      $("overall-text").textContent = data.overall;
+      $("containers").innerHTML = Object.entries(data.containers).map(([key, item]) =>
+        card(labels[key], item.state, `${item.name} · ${item.restarts ?? 0} restarts` + (item.error ? ` · ${item.error}` : ""))
+      ).join("");
+      $("topics").innerHTML = Object.entries(data.topics).map(([key, item]) =>
+        card(labels[key], item.state, `${item.topic} · ${formatRate(item.rate_hz, item.rate_source)} · ${formatAge(item.age_seconds)}` + (item.error && item.state !== "healthy" ? ` · ${item.error}` : ""))
+      ).join("");
+      const endpoint = data.zenoh_endpoint;
+      $("endpoint").className = `endpoint ${endpoint.state}`;
+      $("endpoint").innerHTML = `
+      <span class="state">${escapeHtml(endpoint.state.replaceAll("_", " "))}</span>
+      Pickit Zenoh endpoint <a href="http://${escapeHtml(endpoint.host)}" target="_blank" rel="noopener noreferrer">
+        ${escapeHtml(endpoint.host)}</a>` +
+        (endpoint.detail ? ` · ${escapeHtml(endpoint.detail)}` : "");
+      if (data.diagnosis) {
+        $("diagnosis").textContent = `Diagnosis: ${data.diagnosis}`;
+        $("diagnosis").className = "diagnosis visible";
+      } else {
+        $("diagnosis").textContent = "";
+        $("diagnosis").className = "diagnosis";
+      }
+      $("domain-id").textContent = `ROS domain ${data.config.ros_domain_id}`;
+      $("policy-direction").textContent = data.config.allowed_direction;
+      $("policy-note").textContent = data.config.policy_note;
+      const refreshSeconds = Number(data.refresh_seconds ?? 5);
+      if (refreshSeconds !== pollingRate) schedulePolling(refreshSeconds);
+      $("refresh-rate").value = String(refreshSeconds);
+      $("refresh-meta").textContent = `probing every ${refreshSeconds} seconds`;
+      $("updated").textContent = `Health probe completed: ${data.updated_at ?? "waiting"} · refresh ${refreshSeconds}s`;
+      if (data.refresh_error) setNotice(data.refresh_error, true);
+    }
+
+    async function postAction(action, extra = {}) {
+      document.querySelectorAll("button, select").forEach((control) => control.disabled = true);
+      setNotice(`Running ${action.replace("_", " ")}…`);
+      try {
+        const response = await fetch("/api/action", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action, ...extra })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Bridge action failed.");
+        setNotice(result.message || "Action completed.");
+        await fetch("/api/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        window.setTimeout(() => loadStatus().catch((error) => setNotice(error.message, true)), 1200);
+      } catch (error) {
+        setNotice(error.message, true);
+      } finally {
+        document.querySelectorAll("button, select").forEach((control) => control.disabled = false);
+      }
+    }
+
+    function confirmAction(action) {
+      const prompts = {
+        stop: "Stop both Pickit bridge containers?",
+        restart: "Restart both Pickit bridge containers?",
+        build: "Build the two bridge images? This may take several minutes.",
+        clean_build: "Stop the publisher and remove converter build/install/log artifacts before rebuilding?"
+      };
+      return !(action in prompts) || window.confirm(prompts[action]);
+    }
+
+    document.querySelectorAll("[data-action]").forEach((button) =>
+      button.addEventListener("click", () => {
+        if (confirmAction(button.dataset.action)) postAction(button.dataset.action);
+      })
+    );
+    $("set-quality").addEventListener("click", () => {
+      const factor = Number($("quality").value);
+      if (factor === 1 && !window.confirm("Full resolution may exceed the link window. Continue?")) return;
+      postAction("set_quality", { factor });
+    });
+    $("set-publish-hz").addEventListener("click", () => {
+      const publishHz = Number($("publish-hz").value);
+      if (!Number.isFinite(publishHz) || publishHz < 0.05 || publishHz > 10) {
+        setNotice("Publication rate must be between 0.05 and 10 Hz.", true);
+        return;
+      }
+      if (publishHz > 1 && !window.confirm(`Publish up to ${publishHz} Hz? Faster delivery may exceed the link window.`)) return;
+      postAction("set_publish_hz", { publish_hz: publishHz });
+    });
+    $("refresh").addEventListener("click", async () => {
+      try {
+        const response = await fetch("/api/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        if (!response.ok) throw new Error(`Refresh request failed (${response.status})`);
+        setNotice("Health refresh requested.");
+      } catch (error) { setNotice(error.message, true); }
+    });
+    $("refresh-rate").addEventListener("change", async () => {
+      const refreshSeconds = Number($("refresh-rate").value);
+      try {
+        const response = await fetch("/api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_seconds: refreshSeconds })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Could not update refresh rate.");
+        schedulePolling(refreshSeconds);
+        $("refresh-meta").textContent = `probing every ${refreshSeconds} seconds`;
+        setNotice(`Refresh rate set to every ${refreshSeconds} seconds.`);
+      } catch (error) {
+        $("refresh-rate").value = String(pollingRate);
+        setNotice(error.message, true);
+      }
+    });
+    $("show-logs").addEventListener("click", async () => {
+      try {
+        const response = await fetch("/api/logs", { cache: "no-store" });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Could not load logs.");
+        $("logs").textContent = result.text;
+        $("logs-panel").classList.add("visible");
+        const diagnostics = result.diagnostics;
+        $("log-summary").textContent = `${diagnostics.policy_denials} policy filter(s) · ${diagnostics.problem_count} error marker(s)`;
+        if (diagnostics.policy_denials) {
+          $("policy-note").textContent = diagnostics.policy_message;
+        }
+        $("logs-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+      } catch (error) { setNotice(error.message, true); }
+    });
+
+    loadStatus().catch((error) => setNotice(error.message, true));
+    schedulePolling(5);
+  </script>
+</body>
+
+</html>

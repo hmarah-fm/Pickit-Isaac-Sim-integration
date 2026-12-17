@@ -18,7 +18,7 @@ class ParameterTests(unittest.TestCase):
                         validate_parameters({**DEFAULT_PARAMETERS, name: value})
 
     def test_delays_and_sync_bounds(self):
-        for name in ("registration_delay_seconds",):
+        for name in ("registration_delay_seconds", "input_stall_timeout_seconds"):
             validate_parameters({**DEFAULT_PARAMETERS, name: 0.0})
             for value in (-0.1, float("nan"), float("inf")):
                 with self.subTest(name=name, value=value):
