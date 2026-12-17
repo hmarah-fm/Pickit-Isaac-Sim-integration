@@ -6,7 +6,7 @@
 # for NVIDIA Isaac Sim integration.
 #
 # Usage:
-#   ./scripts/pickit_bridge.sh [build|start|stop|restart|clean-build|status|logs|set-quality|param-set|param-get]
+#   ./scripts/pickit_bridge.sh [--build|--start|--stop|--restart|--clean-build|--status|--logs|--set-quality|--param-set|--param-get]
 # ==============================================================================
 
 set -Eeuo pipefail
@@ -98,7 +98,7 @@ check_prerequisites() {
             local host_ws
             host_ws="$(awk '$5=="/home/fm" {print $4}' /proc/self/mountinfo 2>/dev/null || true)"
             host_ws="${host_ws:-<host_repo_path>}"
-            fatal "Docker is not available inside this Dev Container (${HOSTNAME}).\nThe Pickit bridge manages external Docker containers and must be executed in a terminal on your HOST machine:\n  cd ${host_ws}/workspace/external/Pickit-Isaac-Sim-integration && ./scripts/pickit_bridge.sh ${ACTION:-start}"
+            fatal "Docker is not available inside this Dev Container (${HOSTNAME}).\nThe Pickit bridge manages external Docker containers and must be executed in a terminal on your HOST machine:\n  cd ${host_ws}/workspace/external/Pickit-Isaac-Sim-integration && ./scripts/pickit_bridge.sh ${ACTION:---start}"
         fi
         fatal "Docker command not found! Ensure Docker Engine is installed and running on your host machine."
     fi
@@ -223,7 +223,7 @@ cmd_start() {
 
     ${DOCKER_COMPOSE} --env-file "${ENV_FILE}" up -d ros2_pcd_publisher zenoh-bridge --no-deps --force-recreate
     success "Pickit bridge services started in background."
-    info "Run '$0 status' to check state or '$0 logs' to inspect live output."
+    info "Run '$0 --status' to check state or '$0 --logs' to inspect live output."
 }
 
 # Stop the bridge services
@@ -314,7 +314,7 @@ cmd_param_set() {
     local param="${1:-}"
     local val="${2:-}"
     if [[ -z "${param}" || -z "${val}" ]]; then
-        fatal "Usage: $0 param-set <parameter_name> <value>\nExample: $0 param-set downsample_factor 3"
+        fatal "Usage: $0 --param-set <parameter_name> <value>\nExample: $0 --param-set downsample_factor 3"
     fi
     info "Setting '${param}' = '${val}' on /zivid_to_simulated_camera..."
     docker exec ros2_pcd_publisher bash -lc "source /opt/ros/jazzy/setup.bash && ros2 param set /zivid_to_simulated_camera ${param} ${val}"
@@ -335,22 +335,22 @@ cmd_set_quality() {
 cmd_help() {
     echo -e "${CYAN}Pickit Isaac Sim Interface Manager${NC}"
     echo ""
-    echo "Usage: $0 [COMMAND] [ARGS...]"
+    echo "Usage: $0 [OPTION] [ARGS...]"
     echo ""
-    echo "Lifecycle Commands:"
-    echo "  build                 Build or rebuild camera transport images"
-    echo "  start                 Start ros2_pcd_publisher and zenoh-bridge (detached)"
-    echo "  stop                  Stop running bridge containers"
-    echo "  restart               Restart bridge services"
-    echo "  clean-build           Wipe pcd_converter build/install/log and force-recreate"
-    echo "  status                Show current container status"
-    echo "  logs                  Tail live logs from both bridge containers"
+    echo "Lifecycle Options:"
+    echo "  --build                 Build or rebuild camera transport images"
+    echo "  --start                 Start ros2_pcd_publisher and zenoh-bridge (detached)"
+    echo "  --stop                  Stop running bridge containers"
+    echo "  --restart               Restart bridge services"
+    echo "  --clean-build           Wipe pcd_converter build/install/log and force-recreate"
+    echo "  --status                Show current container status"
+    echo "  --logs                  Tail live logs from both bridge containers"
     echo ""
-    echo "Parameter Commands (Live Dynamic Tuning):"
-    echo "  set-quality <1-4>     Set decimation factor (3 = recommended 342x214, 4 = 256x160)"
-    echo "  param-set <p> <v>     Set arbitrary ROS 2 param on /zivid_to_simulated_camera"
-    echo "  param-get [p]         Get current param value (defaults to downsample_factor)"
-    echo "  help                  Display this help message"
+    echo "Parameter Options (Live Dynamic Tuning):"
+    echo "  --set-quality <1-4>     Set decimation factor (3 = recommended 342x214, 4 = 256x160)"
+    echo "  --param-set <p> <v>     Set arbitrary ROS 2 param on /zivid_to_simulated_camera"
+    echo "  --param-get [p]         Get current param value (defaults to downsample_factor)"
+    echo "  --help, -h              Display this help message"
     echo ""
     echo "Target directory: ${PICKIT_REPO_DIR}"
 }
@@ -358,44 +358,44 @@ cmd_help() {
 # ------------------------------------------------------------------------------
 # Entrypoint
 # ------------------------------------------------------------------------------
-ACTION="${1:-help}"
+ACTION="${1:---help}"
 
 case "${ACTION}" in
-    build|build-images)
+    --build|--build-images|build|build-images)
         cmd_build
         ;;
-    start|up)
+    --start|--up|start|up)
         cmd_start
         ;;
-    stop|down)
+    --stop|--down|stop|down)
         cmd_stop
         ;;
-    clean-build|rebuild)
+    --clean-build|--rebuild|clean-build|rebuild)
         cmd_clean_build
         ;;
-    restart)
+    --restart|restart)
         cmd_restart
         ;;
-    status|ps)
+    --status|--ps|status|ps)
         cmd_status
         ;;
-    logs)
+    --logs|logs)
         cmd_logs
         ;;
-    set-quality|quality)
+    --set-quality|--quality|set-quality|quality)
         cmd_set_quality "${2:-3}"
         ;;
-    param-set)
+    --param-set|param-set)
         cmd_param_set "${2:-}" "${3:-}"
         ;;
-    param-get)
+    --param-get|param-get)
         cmd_param_get "${2:-downsample_factor}"
         ;;
-    help|--help|-h)
+    --help|-h|help)
         cmd_help
         ;;
     *)
-        error "Unknown command: ${ACTION}"
+        error "Unknown option: ${ACTION}"
         cmd_help
         exit 1
         ;;

@@ -112,16 +112,16 @@ background dashboard process with:
 For terminal-only control without opening the web UI:
 
 ```bash
-./scripts/pickit_bridge.sh start            # Start ros2_pcd_publisher and zenoh-bridge
-./scripts/pickit_bridge.sh stop             # Stop both bridge containers
-./scripts/pickit_bridge.sh restart          # Restart both bridge containers
-./scripts/pickit_bridge.sh build            # Build or rebuild camera transport images
-./scripts/pickit_bridge.sh clean-build      # Wipe pcd_converter build/install/log and recreate
-./scripts/pickit_bridge.sh status           # Show container status
-./scripts/pickit_bridge.sh logs             # Tail live logs from both containers
-./scripts/pickit_bridge.sh set-quality 4    # Live downsample_factor (1–4)
-./scripts/pickit_bridge.sh param-set publish_hz 0.5
-./scripts/pickit_bridge.sh param-get downsample_factor
+./scripts/pickit_bridge.sh --start            # Start ros2_pcd_publisher and zenoh-bridge
+./scripts/pickit_bridge.sh --stop             # Stop both bridge containers
+./scripts/pickit_bridge.sh --restart          # Restart both bridge containers
+./scripts/pickit_bridge.sh --build            # Build or rebuild camera transport images
+./scripts/pickit_bridge.sh --clean-build      # Wipe pcd_converter build/install/log and recreate
+./scripts/pickit_bridge.sh --status           # Show container status
+./scripts/pickit_bridge.sh --logs             # Tail live logs from both containers
+./scripts/pickit_bridge.sh --set-quality 4    # Live downsample_factor (1–4)
+./scripts/pickit_bridge.sh --param-set publish_hz 0.5
+./scripts/pickit_bridge.sh --param-get downsample_factor
 ```
 
 ### 1. Clone the Jazzy branch

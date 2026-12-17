@@ -676,7 +676,7 @@ class BridgeDashboard:
                 or factor not in (1, 2, 3, 4)
             ):
                 raise ValueError("Quality factor must be 1, 2, 3, or 4.")
-            command = ["bash", str(BRIDGE_SCRIPT), "set-quality", str(factor)]
+            command = ["bash", str(BRIDGE_SCRIPT), "--set-quality", str(factor)]
         elif name == "set_publish_hz":
             publish_hz = payload.get("publish_hz")
             if (
@@ -688,12 +688,12 @@ class BridgeDashboard:
             command = [
                 "bash",
                 str(BRIDGE_SCRIPT),
-                "param-set",
+                "--param-set",
                 "publish_hz",
                 str(float(publish_hz)),
             ]
         else:
-            script_action = "clean-build" if name == "clean_build" else name
+            script_action = "--clean-build" if name == "clean_build" else f"--{name}"
             command = ["bash", str(BRIDGE_SCRIPT), script_action]
 
         if not self._action_lock.acquire(blocking=False):
