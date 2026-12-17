@@ -23,6 +23,7 @@ DEFAULT_PARAMETERS = {
     "downsample_factor": int(os.environ.get("DOWNSAMPLE_FACTOR", 4)),
     "sync_slop_seconds": float(os.environ.get("SYNC_SLOP_SECONDS", 0.2)),
     "sync_queue_size": int(os.environ.get("SYNC_QUEUE_SIZE", 10)),
+    "input_stall_timeout_seconds": float(os.environ.get("INPUT_STALL_TIMEOUT_SECONDS", 15.0)),
     "registration_delay_seconds": float(os.environ.get("REGISTRATION_DELAY_SECONDS", 2.0)),
     "registration_publish_hz": float(os.environ.get("REGISTRATION_PUBLISH_HZ", 0.2)),
     "use_sim_time": os.environ.get("USE_SIM_TIME", "false").lower() in ("true", "1", "yes"),
@@ -33,6 +34,7 @@ PARAMETER_DESCRIPTIONS = {
     "publish_hz": "Maximum publication rate in Hz for point cloud and camera info",
     "sync_slop_seconds": "Maximum timestamp difference between pointcloud and RGB image in seconds",
     "sync_queue_size": "Queue size for message synchronizer",
+    "input_stall_timeout_seconds": "Seconds without synced frames before warning and recreating stalled DDS input subscriptions (0 disables)",
     "input_pointcloud_topic": "Topic name for input point cloud from simulator",
     "input_rgb_topic": "Topic name for input RGB image from simulator",
     "input_camera_info_topic": "Topic name for input CameraInfo calibration from simulator",
@@ -86,7 +88,7 @@ def validate_parameters(values):
             raise ValueError(f"{name} must be finite and greater than zero")
     if values.get("downsample_factor", 1) < 1:
         raise ValueError("downsample_factor must be an integer >= 1")
-    for name in ("registration_delay_seconds",):
+    for name in ("registration_delay_seconds", "input_stall_timeout_seconds"):
         if not math.isfinite(values[name]) or values[name] < 0:
             raise ValueError(f"{name} must be finite and non-negative")
     if values["sync_queue_size"] < 1:

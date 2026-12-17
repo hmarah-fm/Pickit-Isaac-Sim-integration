@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import signal
 import socket
 import subprocess
@@ -49,6 +50,74 @@ TOPIC_PROBES = {
     ),
     "camera_registration": ("/pickit/camera_registrations", None),
 }
+TOPIC_MONITOR_SCRIPT = r"""
+import collections, json, signal, sys, time
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy, DurabilityPolicy
+from sensor_msgs.msg import PointCloud2, Image, CameraInfo
+from pickit_camera_msgs.msg import CameraMetaInfo
+
+running = True
+def _stop(_sig, _frame):
+    global running
+    running = False
+
+signal.signal(signal.SIGTERM, _stop)
+signal.signal(signal.SIGINT, _stop)
+
+rclpy.init()
+node = Node("_pickit_bridge_ui_monitor")
+be = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST, depth=5)
+rel = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=5)
+tl = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL, history=HistoryPolicy.KEEP_LAST, depth=1)
+
+stamps = {}
+counts = {}
+def _cb(key):
+    stamps[key] = collections.deque(maxlen=10)
+    counts[key] = 0
+    def handler(_msg):
+        stamps[key].append(time.time())
+        counts[key] += 1
+    return handler
+
+specs = [
+    ("input_pointcloud", PointCloud2, "/ZividCamera/pointcloud", be),
+    ("input_rgb", Image, "/ZividCamera/rgb", be),
+    ("input_camera_info", CameraInfo, "/ZividCamera/camera_info", be),
+    ("output_pointcloud", PointCloud2, "/simulated_camera/depth_registered/points_3d_rectified", rel),
+    ("output_camera_info", CameraInfo, "/simulated_camera/depth_registered/camera_info", rel),
+    ("camera_registration", CameraMetaInfo, "/pickit/camera_registrations", tl),
+]
+for key, msg_type, topic, qos in specs:
+    node.create_subscription(msg_type, topic, _cb(key), qos)
+
+last_emit = 0.0
+try:
+    while running and rclpy.ok():
+        rclpy.spin_once(node, timeout_sec=0.2)
+        now = time.monotonic()
+        if now - last_emit >= 1.0:
+            last_emit = now
+            snapshot = {}
+            for key, _, _, _ in specs:
+                buf = stamps[key]
+                last_seen = buf[-1] if buf else None
+                rate_hz = None
+                if len(buf) >= 2 and buf[-1] > buf[0]:
+                    rate_hz = round((len(buf) - 1) / (buf[-1] - buf[0]), 3)
+                snapshot[key] = {
+                    "last_seen": last_seen,
+                    "rate_hz": rate_hz,
+                    "count": counts[key],
+                }
+            print(json.dumps(snapshot), flush=True)
+finally:
+    node.destroy_node()
+    if rclpy.ok():
+        rclpy.shutdown()
+"""
 STALE_AFTER_SECONDS = 30.0
 TOPIC_PROBE_TIMEOUT_SECONDS = 8.0
 REFRESH_RATES_SECONDS = (5, 10, 15, 30, 60)
@@ -100,6 +169,91 @@ def analyze_zenoh_log(text: str) -> dict:
         "problem_count": len(problems),
         "recent_problems": problems[-5:],
     }
+
+
+def classify_zenoh_session(tcp_reachable: bool, zenoh_log: str) -> tuple[str, str]:
+    """Combine TCP reachability with Zenoh bridge log state to detect real session health."""
+    if not tcp_reachable:
+        return ("unreachable", "TCP connection to the Zenoh router failed.")
+
+    clean = _clean_log(zenoh_log)
+    last_state: str | None = None
+    for line in clean.splitlines():
+        lower = line.lower()
+        if (
+            "announces subscriber simulated_camera/depth_registered/points_3d_rectified" in lower
+            and "allowed" in lower
+        ):
+            last_state = "session_active"
+        elif "retires subscriber simulated_camera/depth_registered/points_3d_rectified" in lower:
+            last_state = "waiting_for_pickit"
+        elif any(
+            marker in lower
+            for marker in (
+                "unable to connect",
+                "deadline has elapsed",
+                "connection refused",
+                "failed to open transport",
+            )
+        ):
+            last_state = "handshake_failed"
+
+    if last_state == "session_active":
+        return ("session_active", "Zenoh session active; Pickit subscribed to camera stream.")
+    if last_state == "handshake_failed":
+        return (
+            "handshake_failed",
+            "TCP port is open, but the Zenoh handshake failed (verify PICKIT_ZENOH_PORT; 5001 is the robot-interface port, 7447 is Zenoh).",
+        )
+    return (
+        "waiting_for_pickit",
+        "TCP reachable, waiting for Pickit to announce camera subscribers.",
+    )
+
+
+def diagnose_bridge(containers: dict, topics: dict, endpoint: dict) -> str | None:
+    """Return a concise diagnosis of the first broken hop, or None if healthy."""
+    stopped = [
+        item["name"]
+        for item in containers.values()
+        if item.get("state") != "running"
+    ]
+    if stopped:
+        return f"Bridge container(s) not running: {', '.join(stopped)}."
+
+    ep_state = endpoint.get("state")
+    if ep_state in ("unreachable", "handshake_failed"):
+        return endpoint.get("detail") or f"Zenoh endpoint is {ep_state.replace('_', ' ')}."
+
+    input_keys = ("input_pointcloud", "input_rgb", "input_camera_info")
+    healthy_inputs = [k for k in input_keys if topics[k]["state"] == "healthy"]
+    missing_inputs = [topics[k]["topic"] for k in input_keys if topics[k]["state"] != "healthy"]
+    if missing_inputs:
+        if healthy_inputs:
+            return (
+                "Partial Isaac Sim camera stream: missing "
+                + ", ".join(missing_inputs)
+                + ". Converter requires all three Zivid topics."
+            )
+        return (
+            "No Isaac Sim camera topics arriving ("
+            + ", ".join(missing_inputs)
+            + "). Ensure Isaac Sim is playing on the same ROS_DOMAIN_ID."
+        )
+
+    output_keys = ("output_pointcloud", "output_camera_info")
+    missing_outputs = [topics[k]["topic"] for k in output_keys if topics[k]["state"] != "healthy"]
+    if missing_outputs:
+        return (
+            "Inputs are active, but converter is not publishing "
+            + ", ".join(missing_outputs)
+            + ". Check converter logs for timestamp sync or restart the bridge."
+        )
+
+    if ep_state == "waiting_for_pickit":
+        return endpoint.get("detail") or "Waiting for Pickit to subscribe to the simulated camera."
+
+    return None
 
 
 def _utc_now() -> str:
@@ -197,6 +351,8 @@ class BridgeDashboard:
         self._endpoint = {"host": self.pickit_ip, "port": self.zenoh_port, "state": "checking"}
         self._updated_at: str | None = None
         self._refresh_error: str | None = None
+        self._monitor_proc: subprocess.Popen | None = None
+        self._monitor_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._refresh_requested = threading.Event()
         self._worker = threading.Thread(target=self._refresh_loop, daemon=True)
@@ -214,6 +370,7 @@ class BridgeDashboard:
 
     def close(self) -> None:
         self._stop_event.set()
+        self._stop_topic_monitor()
         self._worker.join(timeout=1.0)
 
     def _refresh_loop(self) -> None:
@@ -284,59 +441,95 @@ class BridgeDashboard:
                     {"name": name, "state": "missing", "restarts": None, "error": None},
                 )
 
-    def _probe_topic(self, key: str, topic: str, _field: str | None) -> None:
-        source = (
-            "source /opt/ros/jazzy/setup.bash && "
-            "source /ros2_ws/install/setup.bash && "
-        )
-        if key == "camera_registration":
-            probe = (
-                f"ros2 topic echo {topic} --qos-reliability reliable "
-                "--qos-durability transient_local --once >/dev/null && "
-                "ros2 param get /zivid_to_simulated_camera "
-                "registration_publish_hz"
-            )
-        else:
-            probe = (
-                "timeout --signal=INT "
-                f"--kill-after=1s {TOPIC_PROBE_TIMEOUT_SECONDS:g}s "
-                f"ros2 topic hz --window 2 --wall-time {topic}"
-            )
+    def _stop_topic_monitor(self) -> None:
+        proc = self._monitor_proc
+        self._monitor_proc = None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2.0)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+
+    def _ensure_topic_monitor(self) -> None:
+        if self._monitor_proc is not None and self._monitor_proc.poll() is None:
+            return
+        self._stop_topic_monitor()
+        with self._lock:
+            for key in TOPIC_PROBES:
+                if self._topic_errors.get(key) == "Publisher container is not running.":
+                    self._topic_errors.pop(key, None)
         command = [
             "docker",
             "exec",
             CONTAINERS["publisher"],
             "bash",
             "-lc",
-            source + probe,
+            "source /opt/ros/jazzy/setup.bash && "
+            "source /ros2_ws/install/setup.bash && "
+            "exec python3 -u -c " + shlex.quote(TOPIC_MONITOR_SCRIPT),
         ]
         try:
-            result = self._run(command, timeout=TOPIC_PROBE_TIMEOUT_SECONDS + 2.0)
-        except subprocess.TimeoutExpired:
-            result = None
-            detail = "No rate sample received before the probe timed out."
-        else:
-            detail = (
-                _clean_log((result.stderr or result.stdout or "")).strip()
-                or "No rate sample received during the probe."
+            proc = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
             )
+        except OSError as exc:
+            with self._lock:
+                for key in TOPIC_PROBES:
+                    self._topic_errors[key] = f"Topic monitor failed to start: {exc}"
+            return
+        self._monitor_proc = proc
+        self._monitor_thread = threading.Thread(
+            target=self._read_topic_monitor, args=(proc,), daemon=True
+        )
+        self._monitor_thread.start()
 
-        with self._lock:
-            output = "" if result is None else _clean_log(
-                result.stdout + result.stderr
-            )
-            match = HZ_VALUE.search(output)
-            rate_source = "measured"
-            if match is None and key == "camera_registration":
-                match = PARAM_DOUBLE_VALUE.search(output)
-                rate_source = "configured"
-            if match is not None:
-                self._last_seen[key] = time.time()
-                self._topic_rates[key] = float(match.group(1))
-                self._topic_rate_sources[key] = rate_source
-                self._topic_errors.pop(key, None)
-            else:
-                self._topic_errors[key] = detail[-400:]
+    def _read_topic_monitor(self, proc: subprocess.Popen) -> None:
+        assert proc.stdout is not None
+        try:
+            for raw_line in proc.stdout:
+                if self._stop_event.is_set():
+                    break
+                line = raw_line.strip()
+                if not line.startswith("{"):
+                    continue
+                try:
+                    snapshot = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(snapshot, dict):
+                    continue
+                with self._lock:
+                    for key in TOPIC_PROBES:
+                        entry = snapshot.get(key)
+                        if not isinstance(entry, dict):
+                            continue
+                        last_seen = entry.get("last_seen")
+                        rate_hz = entry.get("rate_hz")
+                        if last_seen is not None:
+                            self._last_seen[key] = float(last_seen)
+                            self._topic_errors.pop(key, None)
+                        if rate_hz is not None:
+                            self._topic_rates[key] = float(rate_hz)
+                            self._topic_rate_sources[key] = "measured"
+        finally:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+            if proc.stderr is not None:
+                try:
+                    proc.stderr.close()
+                except OSError:
+                    pass
 
     def refresh_status(self) -> None:
         self._inspect_containers()
@@ -345,33 +538,44 @@ class BridgeDashboard:
             zenoh_running = self._containers["zenoh"]["state"] == "running"
 
         if publisher_running:
-            with ThreadPoolExecutor(max_workers=len(TOPIC_PROBES)) as executor:
-                futures = [
-                    executor.submit(self._probe_topic, key, topic, field)
-                    for key, (topic, field) in TOPIC_PROBES.items()
-                ]
-                for future in futures:
-                    future.result()
+            self._ensure_topic_monitor()
         else:
+            self._stop_topic_monitor()
             with self._lock:
                 for key in TOPIC_PROBES:
                     self._topic_errors[key] = "Publisher container is not running."
 
         endpoint_state = "not_checked"
+        endpoint_detail = "Zenoh bridge container is not running."
         if zenoh_running:
+            tcp_ok = False
             try:
                 with socket.create_connection(
                     (self.pickit_ip, self.zenoh_port), timeout=1.0
                 ):
-                    endpoint_state = "reachable"
+                    tcp_ok = True
             except (OSError, ValueError):
-                endpoint_state = "unreachable"
+                tcp_ok = False
+
+            zenoh_log = ""
+            if tcp_ok:
+                try:
+                    log_result = self._run(
+                        ["docker", "logs", "--tail", "120", CONTAINERS["zenoh"]],
+                        timeout=3.0,
+                    )
+                    zenoh_log = log_result.stdout + log_result.stderr
+                except (OSError, subprocess.SubprocessError):
+                    zenoh_log = ""
+
+            endpoint_state, endpoint_detail = classify_zenoh_session(tcp_ok, zenoh_log)
 
         with self._lock:
             self._endpoint = {
                 "host": self.pickit_ip,
                 "port": self.zenoh_port,
                 "state": endpoint_state,
+                "detail": endpoint_detail,
             }
             self._updated_at = _utc_now()
             self._refresh_error = None
@@ -409,15 +613,18 @@ class BridgeDashboard:
         )
         if all(containers[key]["state"] == "running" for key in containers) and all(
             topics[key]["state"] == "healthy" for key in required_topics
-        ) and endpoint["state"] == "reachable":
+        ) and endpoint["state"] in ("session_active", "reachable"):
             overall = "healthy"
         elif all(containers[key]["state"] in ("missing", "exited") for key in containers):
             overall = "stopped"
         else:
             overall = "degraded"
 
+        diagnosis = None if overall == "healthy" else diagnose_bridge(containers, topics, endpoint)
+
         return {
             "overall": overall,
+            "diagnosis": diagnosis,
             "updated_at": updated_at,
             "refresh_error": refresh_error,
             "refresh_seconds": refresh_seconds,
